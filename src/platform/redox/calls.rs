@@ -2,8 +2,17 @@
 use super::{MAP_ANONYMOUS, PAGE_SIZE};
 use syscall::{
     CLOCK_REALTIME, Map, MapFlags, TimeSpec,
-    error::{EBADFD, EINVAL, ENOMEM, Error, Result},
+    error::{EBADF, EBADFD, EINVAL, ENOMEM, Error, Result},
 };
+
+pub(super) fn read(
+    fd: i32,
+    buf: &mut [u8],
+    posix_read: impl FnOnce(usize, &mut [u8]) -> Result<usize>,
+) -> Result<usize> {
+    let fd = usize::try_from(fd).map_err(|_| Error::new(EBADF))?;
+    posix_read(fd, buf)
+}
 
 pub(super) fn write(
     fd: i32,

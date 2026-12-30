@@ -1146,8 +1146,7 @@ impl Pal for Sys {
     }
 
     fn read(fd: c_int, buf: &mut [u8]) -> Result<usize> {
-        let fd = usize::try_from(fd).map_err(|_| Errno(EBADF))?;
-        Ok(redox_rt::sys::posix_read(fd, buf)?)
+        Ok(calls::read(fd, buf, redox_rt::sys::posix_read)?)
     }
 
     fn pread(fd: c_int, buf: &mut [u8], offset: off_t) -> Result<usize> {
