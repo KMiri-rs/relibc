@@ -205,8 +205,7 @@ pub unsafe extern "C" fn pthread_cond_wait(
 /// - `attr` is uninitialized.
 /// - `attr` is used after calling this function without reinitializing it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_condattr_destroy(attr: *mut pthread_condattr_t) -> c_int {
-    unsafe { core::ptr::drop_in_place(attr.cast::<RlctCondAttr>()) };
+pub unsafe extern "C" fn pthread_condattr_destroy(_attr: *mut pthread_condattr_t) -> c_int {
     // No-op
     0
 }
