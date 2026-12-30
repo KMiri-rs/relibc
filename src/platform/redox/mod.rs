@@ -17,7 +17,6 @@ use redox_rt::{
 };
 use syscall::{
     self, ESRCH, EXDEV, Error, MODE_PERM, StdFsCallKind, StdFsCallMeta,
-    data::{Map, TimeSpec as redox_timespec},
     dirent::DirentHeader,
 };
 
@@ -74,7 +73,9 @@ use crate::{
 };
 
 pub use redox_rt::proc::FdGuard;
+use self::calls::round_up_to_page_size;
 
+mod calls;
 mod epoll;
 mod event;
 pub(crate) mod exec;
@@ -96,10 +97,6 @@ static mut BRK_END: *mut c_void = ptr::null_mut();
 pub static TTY: Mutex<Option<String>> = Mutex::new(None);
 
 const PAGE_SIZE: usize = 4096;
-fn round_up_to_page_size(val: usize) -> Option<usize> {
-    val.checked_add(PAGE_SIZE)
-        .map(|val| (val - 1) / PAGE_SIZE * PAGE_SIZE)
-}
 
 fn cvt_uid(id: c_int) -> Result<Option<u32>> {
     if id == -1 {
@@ -831,11 +828,10 @@ impl Pal for Sys {
     }
 
     fn gettimeofday(mut tp: Out<timeval>, tzp: Option<Out<timezone>>) -> Result<()> {
-        let mut redox_tp = redox_timespec::default();
-        syscall::clock_gettime(syscall::CLOCK_REALTIME, &mut redox_tp)?;
+        let (seconds, micros) = calls::gettimeofday(syscall::clock_gettime)?;
         tp.write(timeval {
-            tv_sec: redox_tp.tv_sec as time_t,
-            tv_usec: (redox_tp.tv_nsec / 1000) as suseconds_t,
+            tv_sec: seconds as time_t,
+            tv_usec: micros as suseconds_t,
         });
 
         if let Some(mut tzp) = tzp {
@@ -935,28 +931,8 @@ impl Pal for Sys {
         fildes: c_int,
         off: off_t,
     ) -> Result<*mut c_void> {
-        // 0 is invalid per spec
-        if len == 0 {
-            return Err(Errno(EINVAL));
-        }
-        let Some(size) = round_up_to_page_size(len) else {
-            return Err(Errno(ENOMEM));
-        };
-
-        let map = Map {
-            offset: off as usize,
-            size,
-            flags: syscall::MapFlags::from_bits_truncate(
-                ((prot as usize) << 16) | ((flags as usize) & 0xFFFF),
-            ),
-            address: addr as usize,
-        };
-
-        Ok(if flags & MAP_ANONYMOUS == MAP_ANONYMOUS {
-            (unsafe { syscall::fmap(!0, &map) })?
-        } else {
-            (unsafe { syscall::fmap(fildes as usize, &map) })?
-        } as *mut c_void)
+        let (fd, map) = calls::mmap(addr as usize, len, prot, flags, fildes, off)?;
+        Ok(unsafe { syscall::fmap(fd, &map) }? as *mut c_void)
     }
 
     #[expect(unused_variables, reason = "function not yet implemented")]
@@ -1010,13 +986,7 @@ impl Pal for Sys {
     }
 
     unsafe fn munmap(addr: *mut c_void, len: usize) -> Result<()> {
-        // 0 is invalid per spec
-        if len == 0 {
-            return Err(Errno(EINVAL));
-        }
-        let Some(len) = round_up_to_page_size(len) else {
-            return Err(Errno(ENOMEM));
-        };
+        let len = calls::map_length(len)?;
         (unsafe { syscall::funmap(addr as usize, len) })?;
         Ok(())
     }
@@ -1998,8 +1968,7 @@ impl Pal for Sys {
     }
 
     fn write(fd: c_int, buf: &[u8]) -> Result<usize> {
-        let fd = usize::try_from(fd).map_err(|_| Errno(EBADFD))?;
-        Ok(redox_rt::sys::posix_write(fd, buf)?)
+        Ok(calls::write(fd, buf, redox_rt::sys::posix_write)?)
     }
     fn pwrite(fd: c_int, buf: &[u8], offset: off_t) -> Result<usize> {
         unsafe {
