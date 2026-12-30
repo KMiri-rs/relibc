@@ -65,32 +65,20 @@ pub union pthread_spinlock_t {
 #[macro_export]
 macro_rules! pthread_assert_equal_size(
     ($export:ident, $wrapped:ident) => {
-        const _: () = unsafe {
+        const _: () = {
+            use core::mem::{align_of, size_of};
             type Wrapped = $crate::header::pthread::$wrapped;
 
-            // Fail at compile-time if sizes differ.
+            // Check the ABI without reading uninitialized storage from a union.
+            assert!(size_of::<$export>() == size_of::<Wrapped>());
+            assert!(align_of::<$export>() == align_of::<Wrapped>());
 
-            // TODO: Is this UB?
-            let export = $export { __relibc_internal_align: 0 };
-            let _: Wrapped = core::mem::transmute(export.__relibc_internal_size);
-
-            // Fail at compile-time if alignments differ.
-            let a = [0_u8; core::mem::align_of::<$export>()];
-            #[expect(clippy::useless_transmute)]
-            let _: [u8; core::mem::align_of::<Wrapped>()] = core::mem::transmute(a);
-        };
-        // TODO: Turn into a macro?
-        #[cfg(all(target_os = "redox", feature = "check_against_libc_crate"))]
-        const _: () = unsafe {
-            use ::__libc_only_for_layout_checks as libc;
-
-            let export = $export { __relibc_internal_align: 0 };
-            let _: libc::$export = core::mem::transmute(export.__relibc_internal_size);
-
-            let a = [0_u8; core::mem::align_of::<$export>()];
-            #[expect(clippy::useless_transmute)]
-            let _: [u8; core::mem::align_of::<libc::$export>()] = core::mem::transmute(a);
-
+            #[cfg(all(target_os = "redox", feature = "check_against_libc_crate"))]
+            {
+                use ::__libc_only_for_layout_checks as libc;
+                assert!(size_of::<$export>() == size_of::<libc::$export>());
+                assert!(align_of::<$export>() == align_of::<libc::$export>());
+            }
         };
     }
 );
