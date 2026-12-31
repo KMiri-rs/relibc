@@ -197,3 +197,8 @@ assert "syscall::SYS_DUP_INTO" in text[begin:end]
 syscalls.write_text(text[:begin] + "    let res = syscall::dup_into(fd, out, buf);\n" + text[end:])
 edit(calls, "unsafe { syscall4(SYS_DUP_INTO, fd, buf.as_ptr() as usize, buf.len(), out) }",
      "crate::kmiri::dup(fd, out, buf)")
+
+# x86 memrchr caches a process-global function pointer. The staged library
+# shares the kernel's image, so select memchr's portable backend directly.
+edit(dst / "src/io/buffered.rs", r"memchr::memrchr(b'\n', buf)",
+     r"memchr::arch::all::memchr::One::new(b'\n').rfind(buf)")
