@@ -112,6 +112,15 @@ pub fn scalar(nr: usize, args: &[usize]) -> Result<usize> {
         (SYS_FUTEX, &[addr, FUTEX_WAKE, count, 0, 0]) => {
             send(nr, &[lock_address(addr), FUTEX_WAKE, count, 0, 0])
         }
+        // Raw ABI callers already supply a Redox virtual address. Typed
+        // slice writes go through write() and input() instead.
+        (SYS_WRITE, [_, _, _]) => {
+            unsafe extern "Rust" {
+                fn miri_write_to_stderr(bytes: &[u8]);
+            }
+            unsafe { miri_write_to_stderr(b"[user-abi] syscall::syscall3\n") };
+            send(nr, args)
+        }
         (SYS_CLOSE, [_]) | (SYS_FUNMAP, [_, _]) | (SYS_FCNTL, [_, _, _]) => send(nr, args),
         (SYS_DUP_INTO, &[fd, _, 0, out]) => send(nr, &[fd, DATA, 0, out]),
         _ => panic!("unsupported relibc syscall {nr}"),

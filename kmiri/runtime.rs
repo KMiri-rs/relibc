@@ -61,3 +61,9 @@ pub(crate) fn trace(message: &[u8]) {
 pub(crate) fn info(args: core::fmt::Arguments<'_>) {
     trace(alloc::format!("{args}\n").as_bytes());
 }
+
+// ACID exercises the raw Redox syscall ABI. Its address is deliberately
+// unmapped and must never be turned into a Rust slice by unistd::write.
+pub mod raw {
+    pub use syscall::{EFAULT, Error, SYS_WRITE, syscall3};
+}
