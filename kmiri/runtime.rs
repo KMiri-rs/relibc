@@ -67,3 +67,34 @@ pub(crate) fn info(args: core::fmt::Arguments<'_>) {
 pub mod raw {
     pub use syscall::{EFAULT, Error, SYS_WRITE, syscall3};
 }
+
+// A KMiri child starts on a fresh interpreter stack. Capture only Copy state
+// that the child owns (user addresses and descriptor numbers, not references).
+pub fn fork(table: fn() -> (usize, usize), child: impl FnOnce(i32) + Copy + 'static) -> i32 {
+    use crate::header::unistd;
+    use redox_rt::proc::KMIRI_FORK;
+
+    let start = move |mask| {
+        let errno = crate::platform::ERRNO.get();
+        kmiri_user::clone(0xfffd, [0; 6], None, move || {
+            with_files(table(), None, || {
+                redox_rt::signal::set_sigmask(Some(mask), None).unwrap();
+                crate::platform::ERRNO.set(errno);
+                // KMiri enters this continuation only for the child's zero
+                // result at the parent's saved fork label.
+                trace(b"[relibc] fork::child\n");
+                child(unistd::kmiri_fork_return(0));
+            });
+            kmiri_user::syscall(0xffff, &[]);
+            panic!("fork child exit returned");
+        }) as usize
+    };
+    assert!(
+        KMIRI_FORK
+            .replace(Some(alloc::boxed::Box::new(start)))
+            .is_none()
+    );
+    let pid = unsafe { unistd::fork() };
+    drop(KMIRI_FORK.take());
+    pid
+}

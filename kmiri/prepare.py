@@ -57,6 +57,34 @@ for item in ("static mut RNG:", "static RNG_SAMPLER:"):
 rt = dst / "redox-rt/src/lib.rs"
 edit(rt, "core_intrinsics, ", "thread_local, ")
 edit(rt, "pub static TLS_ACTIVATED:", "#[thread_local]\npub static TLS_ACTIVATED:")
+# The bootstrap has no process manager or native assembly stack. Replace
+# only the architecture handoff, after the native signal mask snapshot.
+proc = dst / "redox-rt/src/proc.rs"
+edit(proc, """    let pid = unsafe {
+        Error::demux(__relibc_internal_fork_wrapper(
+            core::ptr::from_ref::<ForkArgs>(args) as usize,
+        ))?
+    };""", """    if !matches!(args, ForkArgs::Managed) {
+        return Err(Error::new(syscall::ENOSYS));
+    }
+    let start = KMIRI_FORK.take().ok_or(Error::new(syscall::ENOSYS))?;
+    let pid = Error::demux(start(old_mask))?;""")
+with proc.open("a") as f:
+    f.write("""
+#[thread_local]
+pub static KMIRI_FORK: core::cell::Cell<Option<Box<dyn FnOnce(u64) -> usize>>> =
+    core::cell::Cell::new(None);
+""")
+edit(dst / "src/platform/redox/mod.rs", "static CLONE_LOCK:", "#[thread_local]\nstatic CLONE_LOCK:")
+edit(dst / "redox-rt/src/signal.rs", "pub(crate) static PROC_CONTROL_STRUCT:",
+     "#[thread_local]\npub(crate) static PROC_CONTROL_STRUCT:")
+edit(dst / "src/header/unistd/mod.rs",
+     "let pid = unsafe { Sys::fork() }.or_minus_one_errno();",
+     """let pid = unsafe { Sys::fork() }.or_minus_one_errno();
+    kmiri_fork_return(pid)
+}
+
+pub(crate) fn kmiri_fork_return(pid: pid_t) -> pid_t {""")
 generic = dst / "generic-rt/src/lib.rs"
 edit(generic, "#![no_std]", "#![no_std]\n#![feature(thread_local)]")
 edit(generic, "pub unsafe fn current_ptr() -> Option<*mut Self> {",
@@ -130,6 +158,7 @@ manifest = re.sub(r'members = \[.*?\]\n', 'members = ["redox-rt","generic-rt","r
 manifest = manifest.replace('path = "dlmalloc-rs"', f'path = "{src}/dlmalloc-rs"')
 manifest = manifest.replace('target_os = "redox"', 'all()').replace('[build-dependencies]\ncc = "1"', '')
 manifest = manifest.split("[patch.crates-io]")[0]
+manifest = manifest.replace('[dependencies]', f'[dependencies]\nkmiri-user = {{ path = "{programs}/kmiri-user" }}')
 (dst / "Cargo.toml").write_text(manifest)
 client = work / "client"
 client.mkdir()
@@ -165,7 +194,7 @@ def instrument(path, label, names):
 
 
 for module, names in {
-    "unistd": ["pipe", "read", "write", "close", "fsync", "ftruncate", "truncate", "dup", "dup2"],
+    "unistd": ["fork", "pipe", "read", "write", "close", "fsync", "ftruncate", "truncate", "dup", "dup2"],
     "fcntl": ["creat", "open"],
     "sys_time": ["gettimeofday"],
     "sys_mman": ["mmap", "munmap", "madvise"],
@@ -174,7 +203,7 @@ for module, names in {
 }.items():
     instrument(dst / "src/header" / module / "mod.rs", module, names)
 instrument(dst / "src/platform/redox/mod.rs", "redox",
-           ["pipe2", "read", "write", "close", "openat", "fsync", "ftruncate", "fcntl", "dup2",
+           ["fork", "pipe2", "read", "write", "close", "openat", "fsync", "ftruncate", "fcntl", "dup2",
             "gettimeofday", "clock_gettime", "mmap", "munmap", "madvise"])
 
 # Relocate the native FILE object into the owning process for the lifetime
