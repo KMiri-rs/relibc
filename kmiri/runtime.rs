@@ -57,3 +57,7 @@ pub(crate) fn trace(message: &[u8]) {
     }
     unsafe { miri_write_to_stderr(message) };
 }
+
+pub(crate) fn info(args: core::fmt::Arguments<'_>) {
+    trace(alloc::format!("{args}\n").as_bytes());
+}

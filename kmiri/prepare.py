@@ -42,6 +42,18 @@ text = text.replace("#![feature(alloc_error_handler)]", "").replace("#![feature(
 lib.write_text(text.replace("#[global_allocator]", "").replace("#![feature(c_variadic)]", "")
                + "\npub mod kmiri;\n")
 shutil.copy(adapter / "runtime.rs", dst / "src/kmiri.rs")
+# The kernel and user library link the same log crate. Its global filter
+# belongs to the kernel, so send user TODO messages to the user trace sink.
+macros = dst / "src/macros.rs"
+for line in macros.read_text().splitlines():
+    if 'log::info!("TODO' in line:
+        args = line.strip().removeprefix("log::info!(").removesuffix(")")
+        edit(macros, line.strip(), f"$crate::kmiri::info(format_args!({args}))")
+# One user flow per process. Both the generator and its lazy distribution
+# must belong to that process, including on the second bootstrap.
+stdlib = dst / "src/header/stdlib/mod.rs"
+for item in ("static mut RNG:", "static RNG_SAMPLER:"):
+    edit(stdlib, item, "#[thread_local]\n" + item)
 rt = dst / "redox-rt/src/lib.rs"
 edit(rt, "core_intrinsics, ", "thread_local, ")
 edit(rt, "pub static TLS_ACTIVATED:", "#[thread_local]\npub static TLS_ACTIVATED:")
@@ -156,13 +168,14 @@ for module, names in {
     "unistd": ["pipe", "read", "write", "close", "fsync", "ftruncate", "truncate", "dup", "dup2"],
     "fcntl": ["creat", "open"],
     "sys_time": ["gettimeofday"],
-    "sys_mman": ["mmap", "munmap"],
-    "stdio": ["printf"],
+    "sys_mman": ["mmap", "munmap", "madvise"],
+    "time": ["clock_gettime"],
+    "stdio": ["printf", "puts"],
 }.items():
     instrument(dst / "src/header" / module / "mod.rs", module, names)
 instrument(dst / "src/platform/redox/mod.rs", "redox",
            ["pipe2", "read", "write", "close", "openat", "fsync", "ftruncate", "fcntl", "dup2",
-            "gettimeofday", "mmap", "munmap"])
+            "gettimeofday", "clock_gettime", "mmap", "munmap", "madvise"])
 
 # Relocate the native FILE object into the owning process for the lifetime
 # of the translation. Retain the real line writer, lock and formatter.
