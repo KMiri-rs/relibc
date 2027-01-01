@@ -116,10 +116,15 @@ pub struct flock {
 /// Otherwise, `-1` shall be returned and errno set to indicate the error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fcntl(fildes: c_int, cmd: c_int, mut __valist: ...) -> c_int {
-    // c_ulonglong
+    // POSIX passes an `int` for the descriptor and flag commands and a
+    // `struct flock *` for the lock commands. Read exactly that type.
     let arg = match cmd {
-        F_DUPFD | F_SETFD | F_SETFL | F_GETLK | F_SETLK | F_SETLKW | F_OFD_GETLK | F_OFD_SETLK
-        | F_OFD_SETLKW | F_DUPFD_CLOEXEC => unsafe { __valist.next_arg::<c_ulonglong>() },
+        F_DUPFD | F_SETFD | F_SETFL | F_DUPFD_CLOEXEC => unsafe {
+            __valist.next_arg::<c_int>() as u32 as c_ulonglong
+        },
+        F_GETLK | F_SETLK | F_SETLKW | F_OFD_GETLK | F_OFD_SETLK | F_OFD_SETLKW => unsafe {
+            __valist.next_arg::<*mut flock>() as usize as c_ulonglong
+        },
         _ => 0,
     };
 
