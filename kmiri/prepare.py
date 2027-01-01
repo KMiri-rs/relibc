@@ -101,7 +101,8 @@ shutil.copy(kernel / "syscall/Cargo.toml", abi)
 edit(abi / "Cargo.toml", 'version = "0.10.0"', 'version = "0.10.1"')
 edit(abi / "Cargo.toml", "[dependencies]", f'[dependencies]\nkmiri-user = {{ path = "{programs}/kmiri-user" }}')
 shutil.copy(adapter / "transport.rs", abi / "src/kmiri.rs")
-if os.environ.get("REDOX_KMIRI_CASE") != "relibc/pthread/thread_fork":
+threaded = os.environ.get("REDOX_KMIRI_CASE", "").startswith("relibc/pthread/")
+if not threaded:
     edit(abi / "src/lib.rs", "#![allow(unexpected_cfgs)]",
          "#![feature(thread_local)]\n#![allow(unexpected_cfgs)]")
 with (abi / "src/lib.rs").open("a") as f:
@@ -240,6 +241,6 @@ edit(dst / "src/io/buffered.rs", r"memchr::memrchr(b'\n', buf)",
      r"memchr::arch::all::memchr::One::new(b'\n').rfind(buf)")
 
 # Only the thread translation needs native pthread state and startup.
-if os.environ.get("REDOX_KMIRI_CASE") == "relibc/pthread/thread_fork":
+if threaded:
     from threads import prepare_threads
     prepare_threads(dst, abi, edit, instrument)
