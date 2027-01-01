@@ -259,7 +259,9 @@ unsafe extern "C" fn new_thread_shim(
 
     unsafe { exit_current_thread(Retval(retval)) }
 }
-pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
+// Joining consumes the thread allocation. A reference parameter would
+// protect it against deallocation until this function returns.
+pub unsafe fn join(thread: *const Pthread) -> Result<Retval, Errno> {
     // We don't have to return EDEADLK, but unlike e.g. pthread_t lifetime checking, it's a
     // relatively easy check.
     if core::ptr::eq(
@@ -270,7 +272,7 @@ pub unsafe fn join(thread: &Pthread) -> Result<Retval, Errno> {
     }
 
     // Waitval starts locked, and is unlocked when the thread finishes.
-    let retval = *thread.waitval.wait();
+    let retval = *unsafe { &(*thread).waitval }.wait();
 
     // We have now awaited the thread and received its return value. POSIX states that the
     // pthread_t of this thread, will no longer be valid. In practice, we can thus deallocate the
@@ -336,14 +338,14 @@ pub unsafe fn exit_current_thread(retval: Retval) -> ! {
     unsafe { Sys::exit_thread(stack_base.cast(), stack_size) }
 }
 
-unsafe fn dealloc_thread(thread: &Pthread) {
+unsafe fn dealloc_thread(thread: *const Pthread) {
     // TODO: How should this be handled on Linux?
     unsafe {
-        OS_TID_TO_PTHREAD.lock().remove(&thread.os_tid.get().read());
+        OS_TID_TO_PTHREAD.lock().remove(&(*thread).os_tid.get().read());
     }
     #[cfg(target_os = "redox")]
     unsafe {
-        let tcb = thread.tcb_selfref.get().read();
+        let tcb = (*thread).tcb_selfref.get().read();
         if !tcb.is_null() {
             loop {
                 match syscall::funmap(tcb as usize, syscall::PAGE_SIZE) {

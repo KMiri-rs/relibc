@@ -216,7 +216,7 @@ pub use tls::*;
 /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_join.html>.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pthread_join(thread: pthread_t, retval: *mut *mut c_void) -> c_int {
-    match unsafe { pthread::join(&*thread.cast()) } {
+    match unsafe { pthread::join(thread.cast()) } {
         Ok(pthread::Retval(ret)) => {
             if !retval.is_null() {
                 unsafe { core::ptr::write(retval, ret) };
