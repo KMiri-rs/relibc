@@ -155,7 +155,12 @@ calls.write_text(s)
 
 manifest = (src / "Cargo.toml").read_text().replace('["staticlib"]', '["rlib"]')
 manifest = re.sub(r'members = \[.*?\]\n', 'members = ["redox-rt","generic-rt","redox-ioctl","syscall"]\n', manifest, flags=re.S)
-manifest = manifest.replace('path = "dlmalloc-rs"', f'path = "{src}/dlmalloc-rs"')
+# Apply nightly API changes only to the staged allocator.
+allocator = work / "dlmalloc-rs"
+shutil.copytree(src / "dlmalloc-rs/src", allocator / "src")
+shutil.copy(src / "dlmalloc-rs/Cargo.toml", allocator)
+edit(allocator / "src/dlmalloc.rs", "usize::max_value()", "usize::MAX")
+manifest = manifest.replace('path = "dlmalloc-rs"', f'path = "{allocator}"')
 manifest = manifest.replace('target_os = "redox"', 'all()').replace('[build-dependencies]\ncc = "1"', '')
 manifest = manifest.split("[patch.crates-io]")[0]
 manifest = manifest.replace('[dependencies]', f'[dependencies]\nkmiri-user = {{ path = "{programs}/kmiri-user" }}')
