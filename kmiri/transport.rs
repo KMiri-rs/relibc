@@ -121,6 +121,8 @@ pub fn scalar(nr: usize, args: &[usize]) -> Result<usize> {
             unsafe { miri_write_to_stderr(b"[user-abi] syscall::syscall3\n") };
             send(nr, args)
         }
+        // Only the architecture handoff in fork_impl uses this bootstrap request.
+        (0xfffd, []) => send(nr, args),
         (SYS_CLOSE, [_]) | (SYS_FUNMAP, [_, _]) | (SYS_FCNTL, [_, _, _]) => send(nr, args),
         (SYS_DUP_INTO, &[fd, _, 0, out]) => send(nr, &[fd, DATA, 0, out]),
         _ => panic!("unsupported relibc syscall {nr}"),

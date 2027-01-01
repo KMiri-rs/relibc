@@ -67,24 +67,10 @@ edit(proc, """    let pid = unsafe {
     };""", """    if !matches!(args, ForkArgs::Managed) {
         return Err(Error::new(syscall::ENOSYS));
     }
-    let start = KMIRI_FORK.take().ok_or(Error::new(syscall::ENOSYS))?;
-    let pid = Error::demux(start(old_mask))?;""")
-with proc.open("a") as f:
-    f.write("""
-#[thread_local]
-pub static KMIRI_FORK: core::cell::Cell<Option<Box<dyn FnOnce(u64) -> usize>>> =
-    core::cell::Cell::new(None);
-""")
+    let pid = unsafe { syscall::syscall0(0xfffd)? };""")
 edit(dst / "src/platform/redox/mod.rs", "static CLONE_LOCK:", "#[thread_local]\nstatic CLONE_LOCK:")
 edit(dst / "redox-rt/src/signal.rs", "pub(crate) static PROC_CONTROL_STRUCT:",
      "#[thread_local]\npub(crate) static PROC_CONTROL_STRUCT:")
-edit(dst / "src/header/unistd/mod.rs",
-     "let pid = unsafe { Sys::fork() }.or_minus_one_errno();",
-     """let pid = unsafe { Sys::fork() }.or_minus_one_errno();
-    kmiri_fork_return(pid)
-}
-
-pub(crate) fn kmiri_fork_return(pid: pid_t) -> pid_t {""")
 generic = dst / "generic-rt/src/lib.rs"
 edit(generic, "#![no_std]", "#![no_std]\n#![feature(thread_local)]")
 edit(generic, "pub unsafe fn current_ptr() -> Option<*mut Self> {",
