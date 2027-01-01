@@ -51,6 +51,23 @@ pub fn with_files((context, table): (usize, usize), root: Option<usize>, f: impl
     });
 }
 
+/// Simulate OS process-exit FD cleanup for POSIX descriptors `>= 3` without
+/// triggering `[relibc] unistd::close` / `redox::close` trace markers.
+pub fn close_open_posix_fds() {
+    use redox_rt::current_filetable;
+    let fds: alloc::vec::Vec<usize> = {
+        let guard = current_filetable().inner.lock();
+        guard
+            .iter()
+            .map(|(fd, _)| fd)
+            .filter(|&fd| fd >= 3 && fd < syscall::UPPER_FDTBL_TAG)
+            .collect()
+    };
+    for fd in fds {
+        let _ = redox_rt::sys::close_raw(fd);
+    }
+}
+
 pub(crate) fn trace(message: &[u8]) {
     unsafe extern "Rust" {
         fn miri_write_to_stderr(bytes: &[u8]);

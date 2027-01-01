@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sys
+import tomllib
 
 adapter = Path(__file__).resolve().parent
 src = adapter.parent
@@ -178,45 +179,81 @@ shutil.copy(src / "Cargo.lock", work / "Cargo.lock")
 def instrument(path, label, names):
     text = path.read_text()
     for name in names:
+        marker_text = f'[relibc] {label}::{name}\\n'
+        if marker_text in text:
+            continue
         pattern = rf"\bfn {name}\([^{{]+\{{"
         hits = list(re.finditer(pattern, text))
         if len(hits) != 1:
             raise ValueError(f"{path}: expected one {name} definition")
         at = hits[0].end()
-        marker = f'\n    crate::kmiri::trace(b"[relibc] {label}::{name}\\n");'
+        marker = f'\n    crate::kmiri::trace(b"{marker_text}");'
         text = text[:at] + marker + text[at:]
     path.write_text(text)
 
 
-for module, names in {
-    "unistd": ["fork", "pipe", "read", "write", "close", "fsync", "ftruncate", "truncate", "dup", "dup2"],
-    "fcntl": ["creat", "open"],
-    "sys_time": ["gettimeofday"],
-    "sys_mman": ["mmap", "munmap", "madvise"],
-    "time": ["clock_gettime"],
-    "stdio": ["printf", "puts"],
-}.items():
-    instrument(dst / "src/header" / module / "mod.rs", module, names)
-instrument(dst / "src/platform/redox/mod.rs", "redox",
-           ["fork", "pipe2", "read", "write", "close", "openat", "fsync", "ftruncate", "fcntl", "dup2",
-            "gettimeofday", "clock_gettime", "mmap", "munmap", "madvise"])
+header_instruments: dict[str, set[str]] = {
+    "unistd": {"fork", "pipe", "read", "write", "close", "fsync", "ftruncate", "truncate", "dup", "dup2"},
+    "fcntl": {"creat", "open"},
+    "sys_time": {"gettimeofday"},
+    "sys_mman": {"mmap", "munmap", "madvise"},
+    "time": {"clock_gettime"},
+    "stdio": {"printf", "puts"},
+}
+redox_instruments: set[str] = {
+    "fork", "pipe2", "read", "write", "close", "openat", "fsync", "ftruncate",
+    "fcntl", "dup2", "gettimeofday", "clock_gettime", "mmap", "munmap", "madvise",
+}
+manifest_toml = kernel / "redox-os/tests/manifest.toml"
+if manifest_toml.is_file():
+    manifest_data = tomllib.loads(manifest_toml.read_text())
+    for case in manifest_data.get("cases", []):
+        if not case.get("runner_enabled") or case.get("actual_path") != "relibc":
+            continue
+        oracle = case.get("oracle", {})
+        for entry in (*oracle.get("required_entries", ()), *oracle.get("forbidden_entries", ())):
+            if "::" not in entry:
+                continue
+            mod, fn_name = entry.split("::", 1)
+            if mod == "redox":
+                redox_instruments.add(fn_name)
+            else:
+                header_instruments.setdefault(mod, set()).add(fn_name)
 
-# Relocate the native FILE object into the owning process for the lifetime
+for module, names in sorted(header_instruments.items()):
+    instrument(dst / "src/header" / module / "mod.rs", module, sorted(names))
+instrument(dst / "src/platform/redox/mod.rs", "redox", sorted(redox_instruments))
+
+# Relocate the native FILE objects into the owning process for the lifetime
 # of the translation. Retain the real line writer, lock and formatter.
 stdio = dst / "src/header/stdio/default.rs"
-edit(stdio, "pub static mut stdout: *mut FILE = default_stdout().get();",
+edit(stdio,
+     "pub static mut stdout: *mut FILE = default_stdout().get();\n"
+     "#[allow(non_snake_case)]\n"
+     "pub static mut stderr: *mut FILE = default_stderr().get();",
      """#[thread_local]
 pub static mut stdout: *mut FILE = core::ptr::null_mut();
+#[thread_local]
+pub static mut stderr: *mut FILE = core::ptr::null_mut();
 
 pub(crate) fn kmiri_stdout(f: impl FnOnce()) {
     let stream = GlobalFile::new(1, constants::F_NORD);
+    let err_stream = alloc::boxed::Box::new(GlobalFile::new(2, constants::F_NORD));
     unsafe {
         (*stream.get()).file.reference = true;
+        (*err_stream.get()).file.reference = true;
         stdout = stream.get();
+        stderr = err_stream.get();
     }
     f();
-    unsafe { stdout = core::ptr::null_mut(); }
+    unsafe {
+        stdout = core::ptr::null_mut();
+        stderr = core::ptr::null_mut();
+    }
 }""")
+edit(dst / "src/header/string/mod.rs",
+     "    static STRERROR_BUF:",
+     "    #[thread_local]\n    static STRERROR_BUF:")
 
 # This bootstrap has no userspace namespace daemon. Resolve the one inherited
 # pipe capability explicitly, while keeping the native POSIX slot allocator.
@@ -244,3 +281,23 @@ edit(dst / "src/io/buffered.rs", r"memchr::memrchr(b'\n', buf)",
 if threaded:
     from threads import prepare_threads
     prepare_threads(dst, abi, edit, instrument)
+else:
+    edit(syscalls, """pub fn posix_exit(status: i32) -> ! {
+    loop {
+        match this_proc_call(
+            CallFlags::empty(),
+            &[ProcCall::Exit as u64, (status & 0xFF) as u64],
+        ) {
+            Ok(_) => break,
+            // procmgr can sometimes send EAGAIN.
+            // cannot disable signals so kernel might send EINTR.
+            Err(Error { errno: EINTR } | Error { errno: EAGAIN }) => continue,
+            Err(e) => panic!("failed to call proc mgr with Exit: {e}"),
+        }
+    }
+    let _ = syscall::write(1, b"redox-rt: ProcCall::Exit FAILED, abort()ing!\\n");
+    panic!("relibc abort");
+}""", """pub fn posix_exit(status: i32) -> ! {
+    let _ = (EINTR, EAGAIN);
+    panic!("relibc _exit({status})");
+}""")
